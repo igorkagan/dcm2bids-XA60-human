@@ -1,13 +1,60 @@
 # dcm2bids-XA60-human
 
 Tooling for converting **Siemens MAGNETOM Prisma syngo MR XA60 Enhanced DICOM**
-into either a fully validated **BIDS** dataset or a **single‑series NIfTI** for
-quick inspection.
+into either a fully validated **BIDS** dataset or NIfTI files for quick inspection.
 
-Designed against a single-subject pilot (`hum_0779`) where each anatomical
-acquisition is stored twice — once without (`rec-orig`) and once with
-(`rec-norm`) the Siemens *Prescan Normalize* filter applied — and the BIDS
-`rec-<label>` entity is used to keep both reconstructions distinguishable.
+**Code** lives in this repo (Dropbox, GitHub-backed). **Data** lives on the Windows
+`E:` drive under `E:\MRI\Human\{study}\`. All conversion runs in **WSL Ubuntu**
+using the conda env `bids` — no Windows binaries in the repo.
+
+---
+
+## WSL + Windows filesystem
+
+| Role | Windows | WSL (use these paths in scripts / Cursor) |
+|------|---------|-------------------------------------------|
+| Git repo | `E:\Dropbox\Sources\Repos\dcm2bids-XA60-human` | `/mnt/e/Dropbox/Sources/Repos/dcm2bids-XA60-human` |
+| Study data | `E:\MRI\Human\{study}\` | `/mnt/e/MRI/Human/{study}/` |
+| Tools | — | `~/miniforge3/envs/bids` |
+
+`E:` auto-mounts at `/mnt/e`. Network drives (`Y:`, etc.) do **not** — mount once
+per WSL session:
+
+```bash
+sudo mkdir -p /mnt/y && sudo mount -t drvfs Y: /mnt/y
+```
+
+**Cursor:** open the WSL path `/mnt/e/Dropbox/Sources/Repos/dcm2bids-XA60-human`
+as the workspace — not `\\wsl.localhost\...` UNC (cmd/PowerShell cwd breaks on UNC).
+
+### Per-study data layout
+
+```
+E:\MRI\Human\{study}\
+├── dicom\              raw export (s01/, s02/, … or flat .dcm)
+├── dicom\nii_out\      NIfTI output from dicom2nii_study.sh (optional)
+│   ├── anat\  swi\  dwi\  mra\
+│   └── README.md
+└── bids\               BIDS output from convert.sh
+```
+
+Pilot studies:
+
+- `hum_0779` — XA60 Enhanced DICOM, `rec-orig` / `rec-norm` T1w/T2w
+- `IK2026` — Classic DICOM, multi-modality (T1 pre/post contrast, SWI, DWI, MRA)
+
+### Bootstrap
+
+Every session:
+
+```bash
+cd /mnt/e/Dropbox/Sources/Repos/dcm2bids-XA60-human
+source env.sh                          # sets REPO_ROOT, MRI_DATA_ROOT, activates bids
+cp studies/hum_0779.env.example studies/hum_0779.env   # once
+source studies/hum_0779.env            # sets DICOM_DIR, BIDS_DIR for that study
+```
+
+`studies/*.env` is gitignored (may contain patient IDs). Only `*.env.example` is tracked.
 
 ---
 
@@ -15,85 +62,54 @@ acquisition is stored twice — once without (`rec-orig`) and once with
 
 | File | Purpose |
 |------|---------|
-| `convert.sh` | Full pipeline: DICOM → BIDS via `dcm2bids` + `bids-validator` + QC table. Idempotent. |
-| `dicom2nii.sh` | Minimal one-series DICOM → NIfTI via `dcm2niix`. No BIDS. |
-| `config.json` | `dcm2bids` configuration: T1w/T2w × `rec-{orig,norm}`. |
-| `HANDOFF.md` | Project context, decisions, and gotchas from the bring-up. |
-| `.gitignore` | Excludes logs and `nii_out/` from version control. |
+| `env.sh` | Path roots + conda `bids` activation |
+| `studies/*.env.example` | Per-study `DICOM_DIR` / `BIDS_DIR` / `NII_OUT` |
+| `convert.sh` | DICOM → BIDS via `dcm2bids` + `bids-validator` + QC table |
+| `dicom2nii.sh` | One DICOM series → NIfTI (minimal) |
+| `dicom2nii_study.sh` | Whole study → NIfTI, split into anat/swi/dwi/mra |
+| `config.json` | `dcm2bids` config: T1w/T2w × `rec-{orig,norm}` |
+| `HANDOFF.md` | Project context and gotchas from bring-up |
 
 ---
 
 ## Requirements
 
-A conda environment named `bids` containing:
-
 ```bash
-conda create -n bids -c conda-forge \
-    python=3.12 dcm2bids=3.2 dcm2niix
-# bids-validator via deno (used only by convert.sh)
+conda create -n bids -c conda-forge python=3.12 dcm2bids=3.2 dcm2niix
 conda install -n bids -c conda-forge deno
 deno install -g -n bids-validator jsr:@bids/validator
 ```
 
-Both scripts auto-activate `bids`; you do not need to activate it manually.
+Tested: `dcm2bids` 3.2.0 · `dcm2niix` v1.0.20260416 · `bids-validator` 2.4.1
 
-Tested with:
+After cloning on a drvfs-mounted drive:
 
-- `dcm2bids` 3.2.0 (Python 3.12)
-- `dcm2niix` v1.0.20260416
-- `bids-validator` 2.4.1 (BIDS schema validation, via deno)
+```bash
+git config core.fileMode false
+chmod +x convert.sh dicom2nii.sh dicom2nii_study.sh
+```
 
 ---
 
 ## Workflow 1 — DICOM → BIDS (`convert.sh`)
 
-Use when you want a proper BIDS dataset: scaffolded root, JSON sidecars,
-correctly entity-labelled NIfTIs (`sub-<id>_rec-{orig,norm}_T{1,2}w.nii.gz`),
-plus a validator run and a QC summary.
-
-### Usage
+For XA60 Enhanced DICOM with Prescan Normalize dual reconstructions.
 
 ```bash
-./convert.sh                                 # subject 01, default dicom/out dirs
-./convert.sh 01                              # explicit subject
-./convert.sh 02 /path/to/dicom               # subject + DICOM dir
-./convert.sh 02 /path/to/dicom /path/out     # full override
+source env.sh && source studies/hum_0779.env
+./convert.sh 01
+# or explicit paths:
+./convert.sh 01 /mnt/e/MRI/Human/hum_0779/dicom /mnt/e/MRI/Human/hum_0779/bids
 ```
 
-Defaults:
+Requires `DICOM_DIR` and `BIDS_DIR` (from study `.env` or args 2–3).
 
-- `SUBJECT = 01`
-- `DICOM_DIR = ~/mri/hum_0779/dicom`
-- `BIDS_DIR  = ~/mri/hum_0779/bids_dcm2bids`
-
-### What it does
-
-1. Activates the `bids` conda env and verifies `dcm2bids`, `dcm2bids_scaffold`,
-   `dcm2niix`, `bids-validator`, and `python` are all on `PATH`.
-2. If `${BIDS_DIR}/dataset_description.json` is missing, runs
-   `dcm2bids_scaffold` to create the BIDS skeleton
-   (`dataset_description.json`, `participants.{tsv,json}`, `README`,
-   `.bidsignore`, `CHANGES`, `code/`, `derivatives/`, `sourcedata/`).
-   **Subsequent runs leave the scaffold alone** — `--force` would wipe
-   `sub-<label>/` and is deliberately not used here.
-3. Runs `dcm2bids ... --force_dcm2bids` to (re)build `sub-<SUBJECT>/anat/`.
-   The logs are tee’d to `dcm2bids.log`.
-4. Runs `bids-validator` on the dataset; logs to `bids-validator.log`.
-   The script exits non-zero if validation fails.
-5. Prints a tab-separated QC table (one row per anat sidecar) with:
-   `SeriesNumber`, `SeriesDescription`, `RepetitionTime`, `EchoTime`,
-   `FlipAngle`, `InversionTime`, and a boolean `NORM` flag derived from
-   `ImageTypeText`.
-
-### Output tree (example)
+Output:
 
 ```
-bids_dcm2bids/
-├── dataset_description.json
-├── participants.tsv / participants.json
-├── README · CHANGES · .bidsignore
-├── code/  derivatives/  sourcedata/
-├── tmp_dcm2bids/sub-01/      ← localizer, AAHead_Scout, anything unmatched
+bids/
+├── dataset_description.json  participants.{tsv,json}  README  …
+├── tmp_dcm2bids/sub-01/      scouts, localizer (unmatched)
 └── sub-01/anat/
     ├── sub-01_rec-orig_T1w.{nii.gz,json}
     ├── sub-01_rec-norm_T1w.{nii.gz,json}
@@ -101,124 +117,61 @@ bids_dcm2bids/
     └── sub-01_rec-norm_T2w.{nii.gz,json}
 ```
 
-### How `config.json` matches series
+### `config.json` matching
 
-`dcm2bids` 3.2 builds an **all-matches** graph (not first-match) and warns on
-multi-matches, so the criteria for `rec-orig` and `rec-norm` must be **mutually
-exclusive**. We exploit the structure of XA60’s `ImageTypeText`:
+Criteria must be **mutually exclusive** (dcm2bids 3.2 matches all descriptions,
+not first-match). XA60 `ImageTypeText`:
 
-- NORM-reconstructed: 5-element list, `NORM` at position 3
-  → criterion `["*", "*", "*", "NORM", "*"]`
-- Plain reconstructed: 4-element list, no `NORM`
-  → criterion `["*", "*", "*", "*"]`
+- NORM (5 elements): `["*", "*", "*", "NORM", "*"]` → `rec-norm`
+- plain (4 elements): `["*", "*", "*", "*"]` → `rec-orig`
 
-`dcm2bids`’ `compare_list` requires the criterion list to have the **same
-length** as the sidecar field — a naive `"ImageTypeText": ["NORM"]` will
-silently match nothing.
-
-Series 1 (localizer), 2/8 (AAHead_Scout), 3–5/9–11 (Scout MPR reformats), and
-99 (PhoenixZIPReport) are not described in `config.json`, so they land in
-`tmp_dcm2bids/sub-<SUBJECT>/` and are excluded from the BIDS tree.
-
-### Idempotency / safety
-
-- Scaffold creation is gated on the absence of `dataset_description.json`.
-- `--force_dcm2bids` is used for the conversion only; it deletes and recreates
-  `sub-<SUBJECT>/anat/`, leaving everything else (custom edits to
-  `dataset_description.json`, `participants.tsv`, etc.) untouched.
-
-### Remaining validator warnings
-
-Two cosmetic classes survive even after `dataset_description.json` polish, and
-are expected:
-
-- `TOO_FEW_AUTHORS` — single-author dataset; intrinsic.
-- `SIDECAR_KEY_RECOMMENDED` — `PulseSequenceType`, `SequenceName`,
-  `SpoilingType`, `ParallelReductionFactorOutOfPlane`,
-  `InstitutionalDepartmentName`, `PartialFourierDirection`. `dcm2niix` does
-  not currently extract these from XA60 Enhanced DICOM nested sequences.
+A naive `"ImageTypeText": ["NORM"]` silently matches nothing (`compare_list`
+requires equal list lengths).
 
 ---
 
-## Workflow 2 — Single-series DICOM → NIfTI (`dicom2nii.sh`)
+## Workflow 2 — DICOM → NIfTI
 
-Use when you only want a NIfTI for one acquisition (e.g. QC, registration
-target, quick volumetry) and do not need BIDS, participants, sidecars on disk
-in a particular layout, etc.
-
-### Usage
+### Single series (`dicom2nii.sh`)
 
 ```bash
-./dicom2nii.sh /path/to/series                       # -> <series>/nii_out/
-./dicom2nii.sh /path/to/series /path/to/output
+source env.sh && source studies/IK2026.env
+./dicom2nii.sh "$DICOM_DIR/s19"
+# -> .../s19/nii_out/<SeriesDescription>.nii.gz
 ```
 
-The first form writes alongside the DICOMs themselves — convenient when the
-DICOM share is mounted read‑write; supply an explicit output path if it is
-not.
+Point at a folder with **one series only**.
 
-### What it does
-
-1. Activates the `bids` conda env.
-2. Runs:
-   ```bash
-   dcm2niix -z y -b y -ba y -f "%p" -o <out> <dicom_dir>
-   ```
-   - `-z y` — gzip the NIfTI
-   - `-b y` — BIDS-style JSON sidecar
-   - `-ba y` — anonymize the sidecar
-   - `-f "%p"` — filename = SeriesDescription
-3. Lists the resulting `*.nii*` / `*.json` files.
-
-### Output
-
-```
-<series>/nii_out/
-├── <SeriesDescription>.nii.gz
-└── <SeriesDescription>.json
-```
-
-If the input directory contains more than one series, `dcm2niix` will emit
-one NIfTI per series and may append `a` / `b` / … to disambiguate collisions
-on `%p`. The script does **not** demultiplex variants the way `convert.sh`
-does — point it at a folder that holds exactly the series you want.
-
-### Working with a Windows-mounted network share
-
-For shares like `Y:\MRI\…` exposed via WSL, mount once per WSL session:
+### Whole study (`dicom2nii_study.sh`)
 
 ```bash
-sudo mkdir -p /mnt/y
-sudo mount -t drvfs Y: /mnt/y
+source env.sh && source studies/IK2026.env
+./dicom2nii_study.sh
+# uses DICOM_DIR and NII_OUT from study env
 ```
 
-Then call `dicom2nii.sh /mnt/y/MRI/.../<series>` exactly as for a local path.
+Runs `dcm2niix` recursively, drops per-frame MIP clutter (`*_i[0-9]*`, never
+`*_iso_*`), sorts into `anat/`, `swi/`, `dwi/`, `mra/` by series name.
 
 ---
 
 ## When to use which
 
-| You want… | Use |
-|-----------|-----|
-| A reusable, validated BIDS dataset for this subject/project | `convert.sh` |
-| A single NIfTI from one series for inspection / registration | `dicom2nii.sh` |
-| To add a new acquisition family (DWI, fMRI, fieldmap, …) | Edit `config.json`, then `convert.sh` |
-| To re-export one previously converted series outside the BIDS tree | `dicom2nii.sh` on its DICOM folder |
+| Goal | Script |
+|------|--------|
+| Validated BIDS dataset (XA60, rec-orig/rec-norm) | `convert.sh` |
+| One series → NIfTI | `dicom2nii.sh` |
+| Full study → NIfTI by modality | `dicom2nii_study.sh` |
+| New acquisition type | Edit `config.json`, then `convert.sh` |
 
 ---
 
-## Notes / gotchas
+## Notes
 
-- **XA60 Enhanced DICOM is one file per series.** `dcm2niix` ≥ v1.0.20241022
-  handles it; older builds strip `RepetitionTime` / `EchoTime` / `FlipAngle`
-  / `InversionTime` from nested sequences. Always check those four fields
-  are non-empty in the produced sidecars.
-- **No `auto_extract_entities`.** That CLI flag adds dcm2niix `BidsGuess`
-  fields that would force `run-N` over our `rec-<label>` entity. Leave it off.
-- **No `IntendedFor` decisions yet.** No fieldmap / no DWI in this pilot;
-  add them when needed.
-- **Physio.** If/when an fMRI run is added, expect `*_physio.dcm` siblings;
-  describe them as `datatype: func`, `suffix: physio` in `config.json`.
-- `participants.tsv` and `dataset_description.json` are scaffolded with
-  placeholder content; `convert.sh` does **not** overwrite manual edits to
-  them on re-run.
+- **XA60 Enhanced DICOM:** one `.dcm` per series. Check TR/TE/FA/InversionTime in
+  sidecars (`dcm2niix` ≥ v1.0.20241022 required).
+- **No `auto_extract_entities`** on dcm2bids CLI — would force `run-N` over `rec-<label>`.
+- **Do not store NIfTI/BIDS outputs in this Dropbox repo** — keep them under
+  `E:\MRI\Human\{study}\`.
+- `participants.tsv` / `dataset_description.json` scaffold is created once;
+  `convert.sh` does not overwrite manual edits on re-run.

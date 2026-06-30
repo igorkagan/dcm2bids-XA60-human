@@ -1,31 +1,45 @@
 #!/usr/bin/env bash
-# DICOM -> BIDS conversion for project hum_0779 (Siemens MAGNETOM Prisma, XA60).
+# DICOM -> BIDS conversion (Siemens MAGNETOM Prisma, XA60).
 #
-# Idempotent: re-runs cleanly. The BIDS scaffold (dataset_description.json,
-# participants.tsv/json, README, .bidsignore, CHANGES) is created on first run
-# and preserved on subsequent runs; only the sub-<label>/ tree is rebuilt
-# (--force_dcm2bids deletes and re-creates it).
+# Idempotent: re-runs cleanly. The BIDS scaffold is created on first run
+# and preserved on subsequent runs; only sub-<label>/ is rebuilt.
 #
 # Usage:
-#   ./convert.sh                       # defaults
-#   ./convert.sh 01                    # SUBJECT only
-#   ./convert.sh 02 /path/to/dicom     # SUBJECT + DICOM dir
-#   ./convert.sh 02 /path/to/dicom /path/to/bids_out
+#   source env.sh && source studies/hum_0779.env
+#   ./convert.sh 01
 #
+#   ./convert.sh 01 /path/to/dicom /path/to/bids_out
+#
+# DICOM_DIR and BIDS_DIR must be set (study .env) or passed as args 2 and 3.
 # Exits non-zero on conversion or validation failure.
 
 set -euo pipefail
 
 SUBJECT="${1:-01}"
-DICOM_DIR="${2:-$HOME/mri/hum_0779/dicom}"
-BIDS_DIR="${3:-$HOME/mri/hum_0779/bids_dcm2bids}"
+
+if [[ -n "${2:-}" ]]; then
+    DICOM_DIR="$2"
+elif [[ -n "${DICOM_DIR:-}" ]]; then
+    :
+else
+    echo "ERROR: set DICOM_DIR (source studies/<study>.env) or pass as arg 2" >&2
+    exit 1
+fi
+
+if [[ -n "${3:-}" ]]; then
+    BIDS_DIR="$3"
+elif [[ -n "${BIDS_DIR:-}" ]]; then
+    :
+else
+    echo "ERROR: set BIDS_DIR (source studies/<study>.env) or pass as arg 3" >&2
+    exit 1
+fi
 
 CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG="${CODE_DIR}/config.json"
 DCM2BIDS_LOG="${CODE_DIR}/dcm2bids.log"
 VALIDATOR_LOG="${CODE_DIR}/bids-validator.log"
 
-# Activate the bids conda env without assuming the caller already did.
 CONDA_BASE="$(conda info --base 2>/dev/null || true)"
 if [[ -z "${CONDA_BASE}" ]]; then
     echo "ERROR: conda not found on PATH." >&2
@@ -42,16 +56,13 @@ done
 [[ -d "${DICOM_DIR}" ]] || { echo "ERROR: DICOM dir not found: ${DICOM_DIR}" >&2; exit 1; }
 [[ -f "${CONFIG}"   ]] || { echo "ERROR: config not found: ${CONFIG}"       >&2; exit 1; }
 
-echo "=== hum_0779 DICOM -> BIDS ==="
+echo "=== DICOM -> BIDS ==="
 echo "  subject : sub-${SUBJECT}"
 echo "  dicom   : ${DICOM_DIR}"
 echo "  bids    : ${BIDS_DIR}"
 echo "  config  : ${CONFIG}"
 echo
 
-# Scaffold the BIDS root (one-time). dcm2bids no longer creates these files;
-# dcm2bids_scaffold is required for a valid BIDS root. Re-runs MUST NOT pass
-# --force, which would wipe sub-<label>/.
 if [[ ! -f "${BIDS_DIR}/dataset_description.json" ]]; then
     mkdir -p "${BIDS_DIR}"
     echo "[scaffold] creating BIDS skeleton in ${BIDS_DIR}"
@@ -77,9 +88,6 @@ if [[ ${validator_rc} -ne 0 ]]; then
     exit "${validator_rc}"
 fi
 
-# ---- QC summary ---------------------------------------------------------
-# Reads key acquisition fields from every sidecar in sub-<SUBJECT>/anat and
-# prints a compact tab-separated table. Uses python (jq is not in the env).
 echo
 echo "[QC] sidecar summary"
 ANAT_DIR="${BIDS_DIR}/sub-${SUBJECT}/anat"
